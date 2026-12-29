@@ -1,3 +1,4 @@
+
 package com.summary.notes.service;
 
 import java.util.List;
@@ -9,6 +10,7 @@ import org.springframework.boot.json.JsonParserFactory;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 @Service
 public class GeminiService {
@@ -26,53 +28,74 @@ public class GeminiService {
 
     public String summarize(String text) {
 
-    	String prompt = """
-    	        Summarize the following text clearly and concisely.
-    	        Keep the important information.
-    	        Do not add information that is not present in the text.
-    	        Return only the summary. Do not write headings such as "Summary:".
+        String prompt = """
+                Summarize the following text clearly and concisely.
+                Keep the important information.
+                Do not add information that is not present in the text.
+                Return only the summary. Do not write headings such as "Summary:".
 
-    	        Text:
-    	        """ + text;
+                Text:
+                """ + text;
 
-        String requestBody = """
-                {
-                    "model": "gemini-3.6-flash",
-                    "input": "%s"
-                }
-                """.formatted(
-                        prompt
-                                .replace("\\", "\\\\")
-                                .replace("\"", "\\\"")
-                                .replace("\n", "\\n")
-                );
+        // Create Gemini request body
+        Map<String, Object> requestBody = Map.of(
+                "contents", List.of(
+                        Map.of("parts", List.of(
+                                Map.of("text", prompt)
+                        ))
+                )
+        );
 
-        String response = webClient.post()
-                .uri("/v1beta/interactions")
-                .header("x-goog-api-key", apiKey)
-                .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(requestBody)
-                .retrieve()
-                .bodyToMono(String.class)
-                .block();
+        try {
 
-        // Parse Gemini JSON response
-        JsonParser parser = JsonParserFactory.getJsonParser();
+            // Send request to Gemini
+            String response = webClient.post()
+                    .uri("/v1beta/models/gemini-3.5-flash-lite:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(requestBody)
+                    .retrieve()
+                    .bodyToMono(String.class)
+                    .block();
 
-        Map<String, Object> json = parser.parseMap(response);
+            // Parse Gemini JSON response
+            JsonParser parser = JsonParserFactory.getJsonParser();
 
-        // Get steps
-        List<?> steps = (List<?>) json.get("steps");
+            Map<String, Object> json = parser.parseMap(response);
 
-        // Get model output step
-        Map<?, ?> modelOutput = (Map<?, ?>) steps.get(1);
+            // Get candidates
+            List<?> candidates = (List<?>) json.get("candidates");
 
-        // Get content
-        List<?> content = (List<?>) modelOutput.get("content");
+            if (candidates == null || candidates.isEmpty()) {
+                throw new RuntimeException("Gemini returned no candidates.");
+            }
 
-        // Get text
-        Map<?, ?> textContent = (Map<?, ?>) content.get(0);
+            // Get first candidate
+            Map<?, ?> candidate = (Map<?, ?>) candidates.get(0);
 
-        return textContent.get("text").toString();
+            // Get content
+            Map<?, ?> content = (Map<?, ?>) candidate.get("content");
+
+            // Get parts
+            List<?> parts = (List<?>) content.get("parts");
+
+            if (parts == null || parts.isEmpty()) {
+                throw new RuntimeException("Gemini returned no text.");
+            }
+
+            // Get generated summary
+            Map<?, ?> firstPart = (Map<?, ?>) parts.get(0);
+
+            return firstPart.get("text").toString();
+
+        } catch (WebClientResponseException e) {
+
+            System.err.println("Gemini API Status: " + e.getStatusCode());
+            System.err.println("Gemini API Error: " + e.getResponseBodyAsString());
+
+            throw new RuntimeException(
+                    "Gemini API request failed: " + e.getResponseBodyAsString(), e
+            );
+        }
     }
 }
